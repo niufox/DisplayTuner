@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ContentView: View {
     @StateObject private var store = AppStore()
+    @State private var didPlaceWindow = false
 
     var body: some View {
         content
@@ -25,7 +26,10 @@ struct ContentView: View {
         }
         .frame(minWidth: 920, minHeight: 660)
         .background(Color(nsColor: .windowBackgroundColor))
-        .onAppear { store.reload() }
+        .onAppear {
+            store.reload()
+            placeWindowOnMainScreen()
+        }
     }
 
     // MARK: - 顶部
@@ -144,5 +148,20 @@ struct ContentView: View {
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
+    }
+
+    /// 首次打开时把窗口放到主屏中央，避免出现在副屏上
+    private func placeWindowOnMainScreen() {
+        guard !didPlaceWindow else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            guard !didPlaceWindow,
+                  let window = NSApp.windows.first(where: { $0.isVisible }),
+                  let screen = NSScreen.screens.first else { return }
+            didPlaceWindow = true
+            let size = window.frame.size
+            let frame = screen.visibleFrame
+            window.setFrameOrigin(NSPoint(x: frame.midX - size.width / 2,
+                                         y: frame.midY - size.height / 2))
+        }
     }
 }
