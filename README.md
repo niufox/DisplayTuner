@@ -1,0 +1,124 @@
+# 显示器调节器 · DisplayTuner
+
+一个给 macOS 用的**多显示器分辨率 / 旋转 / 排列调节工具**：一块屏横放、一块屏竖放，或者三块、四块随便拼，都能在同一个窗口里点几下就配好。
+
+macOS 自带的「显示器」设置能改分辨率，但改不了排列的精确坐标，也不方便在几套组合之间来回切。这个工具把这些事收进一个窗口：每块屏单独选分辨率、刷新率、旋转角度，拖不动的排列用「左移/右移 + 主屏 + 对齐方式」描述，一次应用全部生效。
+
+![界面截图](docs/screenshot.png)
+
+## 特性
+
+- **多屏统一管理**：最多 6 块屏，逐屏设置后一次性下发
+- **分辨率分档**：自动过滤 macOS 枚举出的几十个废模式，只留日常可用的档位，HiDPI 与原生清晰标注
+- **旋转任意角度**：0° / 90° / 180° / 270°，横竖混排互不影响
+- **排列可视化**：按真实比例画出每块屏的相对位置，点一下方块即可设为主屏
+- **对齐方式**：顶部 / 居中 / 底部对齐，竖屏比横屏高时也不会出现诡异的错位
+- **不想要界面也能用**：内置命令行 `--list` / `--apply`，方便写进脚本
+- **可复制命令**：配置好之后一键生成等价的 `displayplacer` 命令，便于固化成脚本
+
+## 系统要求
+
+- macOS 13 或更高（在 macOS 26 上验证）
+- Apple Silicon 或 Intel Mac
+- [displayplacer](https://github.com/jakehilborn/displayplacer)：所有实际的显示模式切换都由它完成
+
+```bash
+brew install displayplacer
+```
+
+## 安装
+
+### 方式一：自行编译（推荐，无需信任未知来源）
+
+```bash
+git clone https://github.com/<your-name>/DisplayTuner.git
+cd DisplayTuner
+./build.sh --install      # 编译并安装到 ~/Applications
+open ~/Applications/DisplayTuner.app
+```
+
+只编译不安装用 `./build.sh`，产物在 `build/DisplayTuner.app`。
+
+首次打开如果被 Gatekeeper 拦下，右键点击应用 → 打开，或执行：
+
+```bash
+xattr -dr com.apple.quarantine ~/Applications/DisplayTuner.app
+```
+
+### 方式二：下载 Release
+
+从 Releases 下载 `DisplayTuner.app.zip`，解压后拖进「应用程序」。
+
+## 使用
+
+1. 打开应用，它会读取当前所有显示器的状态
+2. 在「排列预览」里点方块选主屏；用卡片上的 ← → 调整左右顺序
+3. 每块屏选择分辨率、刷新率、旋转角度
+4. 底部选择对齐方式，点右上角「应用布局」
+
+应用后 macOS 会重新协商显示链路，屏幕可能闪一下，属正常现象，约两秒后状态栏会回读确认。
+
+### 命令行
+
+```bash
+# 列出所有显示器与可选分辨率
+DisplayTuner.app/Contents/MacOS/DisplayTuner --list
+
+# 把主屏切到 2304×1296
+DisplayTuner.app/Contents/MacOS/DisplayTuner --apply 2304x1296
+
+# 指定刷新率与旋转
+DisplayTuner.app/Contents/MacOS/DisplayTuner --apply 1080x1920 --rot 90 --hz 165
+```
+
+## 一些说明
+
+**HiDPI 与原生不是一回事。** 4K 面板上的「1920 × 1080 HiDPI」仍然是 4K 信号输出，只是界面按 200% 渲染，比「1920 × 1080 原生」清晰得多。工具里两者会明确标注，选错会觉得「怎么糊了」。
+
+**竖屏建议用高 PPI 的屏。** 竖屏主要拿来看长文档、代码、日志，像素密度越高越舒服；低 PPI 面板竖过来文字会发虚。
+
+**排列的 y 轴方向。** macOS 里坐标原点在主屏左上角，y 向下增大，所以副屏跑到主屏上方时 y 是负数。工具会替你算好，只在「复制命令」里会看到原始值。
+
+**显示器休眠后排列跑偏。** 这是 macOS 的老问题，用「刷新」重新读取后再点「应用布局」，或把生成的命令存成脚本，登录时跑一次。
+
+## 目录结构
+
+```
+DisplayTuner/
+├── Sources/
+│   ├── App.swift              # 入口 + 命令行
+│   ├── Models.swift           # 数据模型、分辨率档位筛选
+│   ├── DisplayService.swift   # displayplacer 解析与调用
+│   ├── AppStore.swift         # 状态与布局计算
+│   └── Views/
+│       ├── ContentView.swift
+│       ├── DisplayCardView.swift
+│       └── ArrangePreviewView.swift
+├── assets/icon.png            # 应用图标源图（1024×1024）
+├── scripts/make-icon.sh       # PNG → icns
+├── build.sh                   # 一键编译打包
+└── docs/screenshot.png
+```
+
+## 参与开发
+
+```bash
+./build.sh            # 编译到 build/
+./build.sh --install  # 编译并安装
+```
+
+项目只用 SwiftUI + 标准库，没有第三方依赖，`swiftc` 直接编译即可。改动集中在 `Sources/`，逻辑分层：`DisplayService` 只负责解析和调用，`AppStore` 只负责状态和布局计算，视图层不碰系统调用。
+
+## 已知限制
+
+- 旋转后可用模式由系统决定，极个别面板在非当前角度下枚举不出模式，此时按横竖换算给出估算值
+- 不支持 `Sidecar` / 隔空播放这类虚拟屏的特殊排列
+- 不修改 HDR、色彩描述文件、亮度等设置
+
+## License
+
+[MIT](LICENSE)
+
+## 致谢
+
+显示模式的读写完全依赖 [displayplacer](https://github.com/jakehilborn/displayplacer)，感谢作者 Jake Hilborn。

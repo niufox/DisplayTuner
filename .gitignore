@@ -1,0 +1,13 @@
+# 构建产物
+build/
+*.app
+*.zip
+
+# Xcode
+*.xcodeproj/
+*.xcworkspace/
+DerivedData/
+
+# macOS
+.DS_Store
+._*
