@@ -32,6 +32,15 @@ brew install displayplacer
 
 ## 安装
 
+> **首次打开被 Gatekeeper 拦下？**
+> 本项目未做 Apple 公证（Developer ID 证书需 99 美元/年会员费），所以第一次打开会提示「无法验证开发者」。这不是损坏，**右键点击应用 → 打开**即可，或执行一次：
+>
+> ```bash
+> xattr -dr com.apple.quarantine /Applications/DisplayTuner.app
+> ```
+>
+> 自己编译的版本不受此限制。
+
 ### 方式一：自行编译（推荐，无需信任未知来源）
 
 ```bash
@@ -41,17 +50,11 @@ cd DisplayTuner
 open ~/Applications/DisplayTuner.app
 ```
 
-只编译不安装用 `./build.sh`，产物在 `build/DisplayTuner.app`。
-
-首次打开如果被 Gatekeeper 拦下，右键点击应用 → 打开，或执行：
-
-```bash
-xattr -dr com.apple.quarantine ~/Applications/DisplayTuner.app
-```
+只编译不安装用 `./build.sh`，产物在 `build/DisplayTuner.app`。本地编译的包不受 Gatekeeper 限制。
 
 ### 方式二：下载 Release
 
-从 Releases 下载 `DisplayTuner.app.zip`，解压后拖进「应用程序」。
+从 [Releases](https://github.com/niufox/DisplayTuner/releases) 下载 `DisplayTuner.app.zip`，解压后拖进「应用程序」——**首次打开需要上面那步解围操作**。
 
 ## 使用
 
