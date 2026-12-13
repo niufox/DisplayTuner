@@ -1,5 +1,9 @@
 # 显示器调节器 · DisplayTuner
 
+[![build](https://github.com/niufox/DisplayTuner/actions/workflows/build.yml/badge.svg)](https://github.com/niufox/DisplayTuner/actions/workflows/build.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![macOS 13+](https://img.shields.io/badge/macOS-13%2B-black.svg)](#系统要求)
+
 一个给 macOS 用的**多显示器分辨率 / 旋转 / 排列调节工具**：一块屏横放、一块屏竖放，或者三块、四块随便拼，都能在同一个窗口里点几下就配好。
 
 macOS 自带的「显示器」设置能改分辨率，但改不了排列的精确坐标，也不方便在几套组合之间来回切。这个工具把这些事收进一个窗口：每块屏单独选分辨率、刷新率、旋转角度，拖不动的排列用「左移/右移 + 主屏 + 对齐方式」描述，一次应用全部生效。
