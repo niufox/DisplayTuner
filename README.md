@@ -31,7 +31,7 @@ brew install displayplacer
 ### 方式一：自行编译（推荐，无需信任未知来源）
 
 ```bash
-git clone https://github.com/<your-name>/DisplayTuner.git
+git clone https://github.com/niufox/DisplayTuner.git
 cd DisplayTuner
 ./build.sh --install      # 编译并安装到 ~/Applications
 open ~/Applications/DisplayTuner.app
