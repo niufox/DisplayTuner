@@ -2,6 +2,7 @@
 # 编译并打包 DisplayTuner.app
 #   ./build.sh            只构建到 build/
 #   ./build.sh --install  构建后安装到 ~/Applications
+#   ./build.sh --selftest 构建后运行纯逻辑自检并透传退出码
 set -euo pipefail
 
 cd "$(dirname "$0")"
@@ -57,7 +58,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 	<key>CFBundleVersion</key>
 	<string>1</string>
 	<key>LSMinimumSystemVersion</key>
-	<string>13.0</string>
+	<string>14.0</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.utilities</string>
 	<key>NSHighResolutionCapable</key>
@@ -74,11 +75,17 @@ echo "==> 本地临时签名"
 codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || \
   echo "    签名失败，但不影响本机运行"
 
-if [ "${1:-}" = "--install" ]; then
+case "${1:-}" in
+  --install)
   mkdir -p "$HOME/Applications"
   rm -rf "$HOME/Applications/$APP_NAME.app"
   cp -R "$APP" "$HOME/Applications/"
   echo "==> 已安装到 ~/Applications/$APP_NAME.app"
-fi
+  ;;
+  --selftest)
+  echo "==> 运行纯逻辑自检"
+  "$APP/Contents/MacOS/$APP_NAME" --selftest
+  ;;
+esac
 
 echo "完成：$APP"
