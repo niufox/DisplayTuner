@@ -3,6 +3,7 @@ import SwiftUI
 struct ContentView: View {
     @StateObject private var store = AppStore()
     @State private var didPlaceWindow = false
+    @State private var searchText = ""
 
     var body: some View {
         content
@@ -26,9 +27,28 @@ struct ContentView: View {
         }
         .frame(minWidth: 920, minHeight: 660)
         .background(Color(nsColor: .windowBackgroundColor))
+        .overlay {
+            if store.isApplying {
+                ZStack {
+                    Color.black.opacity(0.08)
+                    ProgressView(store.status)
+                        .padding(16)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: store.isApplying)
         .onAppear {
             store.reload()
             placeWindowOnMainScreen()
+        }
+        // 显示器热插拔 / 休眠唤醒后自动回读，避免界面停留在新旧状态之间
+        .onReceive(NotificationCenter.default.publisher(for: NSWorkspace.screensDidWakeNotification)) { _ in
+            store.reload()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("NSApplicationDidChangeScreenParametersNotification"))) { _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { store.reload() }
         }
     }
 
@@ -56,12 +76,13 @@ struct ContentView: View {
             Button {
                 store.apply()
             } label: {
-                Label("应用布局", systemImage: "checkmark.circle.fill")
+                Label(store.isApplying ? "应用中…" : "应用布局",
+                      systemImage: store.isApplying ? "arrow.triangle.2.circlepath" : "checkmark.circle.fill")
             }
             .keyboardShortcut(.return, modifiers: .command)
             .buttonStyle(.borderedProminent)
             .controlSize(.regular)
-            .disabled(store.displays.isEmpty)
+            .disabled(store.displays.isEmpty || store.isApplying)
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 14)
@@ -81,9 +102,9 @@ struct ContentView: View {
             HStack {
                 Text("排列预览")
                     .font(.system(size: 12, weight: .medium))
-                Text("点击方块可设为主屏")
+                Text(store.hasPendingChanges ? "已调整 · 点「应用布局」生效" : "点击方块可设为主屏")
                     .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(store.hasPendingChanges ? Color.accentColor : Color.secondary)
                 Spacer()
             }
             ArrangePreviewView(configs: store.plan(), mainID: store.mainID) { id in
@@ -94,6 +115,11 @@ struct ContentView: View {
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(Color.primary.opacity(0.03))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(store.hasPendingChanges ? Color.accentColor.opacity(0.35) : Color.clear,
+                            lineWidth: 1)
             )
         }
     }
@@ -106,6 +132,13 @@ struct ContentView: View {
                 Text("逐屏设置")
                     .font(.system(size: 12, weight: .medium))
                 Spacer()
+                if !store.displays.isEmpty {
+                    TextField("筛选显示器…", text: $searchText)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11))
+                        .frame(width: 180)
+                        .onChange(of: searchText) { _, new in store.filterText = new }
+                }
                 Text("最多支持 \(store.maxDisplays) 块")
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
@@ -113,11 +146,24 @@ struct ContentView: View {
 
             ScrollView(.horizontal, showsIndicators: true) {
                 HStack(alignment: .top, spacing: 12) {
-                    ForEach(store.orderedDisplays) { display in
+                    ForEach(store.visibleDisplays) { display in
                         DisplayCardView(store: store, display: display)
                     }
                 }
                 .padding(.bottom, 6)
+            }
+            if store.displays.isEmpty {
+                Text(store.isAvailable ? "没有检测到显示器，热插拔后可按「刷新」重试。"
+                                       : "未安装 displayplacer，请先执行：brew install displayplacer")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 12)
+            } else if store.visibleDisplays.isEmpty {
+                Text("没有符合「\(searchText)」的显示器")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 12)
             }
         }
     }
@@ -142,9 +188,10 @@ struct ContentView: View {
 
             Text(store.status)
                 .font(.system(size: 10))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(store.statusIsError ? Color(nsColor: .systemRed) : Color.secondary)
                 .lineLimit(2)
                 .frame(maxWidth: 360, alignment: .trailing)
+                .accessibilityLabel(store.status)
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 12)

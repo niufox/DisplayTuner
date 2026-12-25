@@ -12,24 +12,54 @@ final class AppStore: ObservableObject {
     @Published private(set) var mainID: String = ""
     @Published var align: AlignMode = .center
     @Published var status: String = "正在读取显示器…"
+    @Published private(set) var statusIsError = false
     @Published var isAvailable = true
+    @Published private(set) var isApplying = false
+    @Published var filterText: String = "" {
+        didSet { if filterText != oldValue { objectWillChange.send() } }
+    }
+    /// 未保存的布局改动（选分辨率/旋转/顺序/主屏/对齐后为 true）
+    @Published private(set) var hasPendingChanges = false
+
+    private var applyInFlight = false
+    private var reloadGeneration = 0
 
     var maxDisplays: Int { 6 }
 
     // MARK: - 读取
 
     func reload() {
+        reloadGeneration += 1
+        let generation = reloadGeneration
         isAvailable = DisplayService.isAvailable
         guard isAvailable else {
-            status = "未安装 displayplacer，请先执行：brew install displayplacer"
+            setStatus("未安装 displayplacer，请先执行：brew install displayplacer", isError: true)
             displays = []
+            selections = [:]
+            order = []
+            mainID = ""
+            hasPendingChanges = false
             return
         }
 
-        let list = DisplayService.list()
+        let (code, output) = DisplayService.run(["list"])
+        guard code == 0 else {
+            setStatus(DisplayService.describeFailure(code: code, output: output), isError: true)
+            displays = []
+            selections = [:]
+            order = []
+            mainID = ""
+            hasPendingChanges = false
+            return
+        }
+        let list = DisplayService.parseList(output)
         displays = list
         guard !list.isEmpty else {
-            status = "没有检测到显示器"
+            setStatus("没有检测到显示器（热插拔或休眠后可按「刷新」重试）", isError: true)
+            selections = [:]
+            order = []
+            mainID = ""
+            hasPendingChanges = false
             return
         }
 
@@ -61,7 +91,19 @@ final class AppStore: ObservableObject {
             newSelections[unit.id] = Selection(size: size, hz: hz, rotation: rotation)
         }
         selections = newSelections
-        status = "已读取 \(list.count) 块屏幕，当前布局与系统一致"
+        guard generation == reloadGeneration else { return }
+        setStatus("已读取 \(list.count) 块屏幕，当前布局与系统一致")
+        hasPendingChanges = false
+    }
+
+    private func setStatus(_ text: String, isError: Bool = false) {
+        status = text
+        statusIsError = isError
+    }
+
+    private func markChanged() {
+        hasPendingChanges = true
+        if !statusIsError { status = "布局已调整，点「应用布局」生效" }
     }
 
     // MARK: - 查询
@@ -83,6 +125,11 @@ final class AppStore: ObservableObject {
         order.compactMap { id in displays.first { $0.id == id } }
     }
 
+    /// 按筛选词过滤卡片（只改视图展示，不影响布局计算）
+    var visibleDisplays: [DisplayUnit] {
+        LayoutLogic.filterDisplays(orderedDisplays, query: filterText)
+    }
+
     // MARK: - 修改
 
     func setSize(_ size: DisplayMode, for id: String) {
@@ -91,17 +138,21 @@ final class AppStore: ObservableObject {
         sel.size = size
         if !hzOptions.contains(sel.hz) { sel.hz = hzOptions.first ?? sel.hz }
         selections[id] = sel
+        markChanged()
     }
 
     func setRefresh(_ hz: Int, for id: String) {
-        guard var sel = selections[id] else { return }
-        sel.hz = hz
+        guard let unit = display(for: id), var sel = selections[id] else { return }
+        let valid = unit.refreshOptions(matching: sel.size, rotation: sel.rotation)
+        sel.hz = valid.contains(hz) ? hz : (valid.first ?? max(1, hz))
         selections[id] = sel
+        markChanged()
     }
 
     func setRotation(_ rotation: Int, for id: String) {
         guard let unit = display(for: id), var sel = selections[id] else { return }
-        let options = unit.sizeOptions(for: rotation)
+        let normalized = LayoutLogic.normalizeRotation(rotation, fallback: sel.rotation)
+        let options = unit.sizeOptions(for: normalized)
         guard !options.isEmpty else { return }
 
         // 换成新角度下「缩放属性相同、面积最接近」的档位，竖屏/横屏互转时观感最自然
@@ -112,11 +163,12 @@ final class AppStore: ObservableObject {
             abs($0.w * $0.h - targetArea) < abs($1.w * $1.h - targetArea)
         } ?? pool[0]
 
-        let hzOptions = unit.refreshOptions(matching: best, rotation: rotation)
-        sel.rotation = rotation
+        let hzOptions = unit.refreshOptions(matching: best, rotation: normalized)
+        sel.rotation = normalized
         sel.size = best
         sel.hz = hzOptions.contains(sel.hz) ? sel.hz : (hzOptions.first ?? sel.hz)
         selections[id] = sel
+        markChanged()
     }
 
     func move(_ id: String, offset: Int) {
@@ -124,64 +176,61 @@ final class AppStore: ObservableObject {
         let target = index + offset
         guard order.indices.contains(target) else { return }
         order.swapAt(index, target)
+        markChanged()
     }
 
     func makeMain(_ id: String) {
+        guard displays.contains(where: { $0.id == id }), mainID != id else { return }
         mainID = id
+        markChanged()
     }
 
     // MARK: - 计算布局
 
     /// 根据「从左到右的顺序 + 主屏 + 对齐方式」算出每块屏的真实原点
     func plan() -> [DisplayConfig] {
-        let units = orderedDisplays.filter { selections[$0.id] != nil }
-        guard !units.isEmpty else { return [] }
-
-        var offsetByID: [String: Int] = [:]
-        var cursor = 0
-        for unit in units {
-            offsetByID[unit.id] = cursor
-            cursor += selections[unit.id]!.size.w
-        }
-
-        let mainOffset = offsetByID[mainID] ?? 0
-        let maxHeight = units.compactMap { selections[$0.id]?.size.h }.max() ?? 0
-
-        return units.map { unit in
-            let sel = selections[unit.id]!
-            let x = (offsetByID[unit.id] ?? 0) - mainOffset
-            let height = sel.size.h
-            let y: Int
-            switch align {
-            case .top: y = 0
-            case .bottom: y = maxHeight - height
-            case .center: y = (maxHeight - height) / 2
-            }
-            return DisplayConfig(id: unit.id, mode: sel.mode, rotation: sel.rotation, ox: x, oy: y)
-        }
+        LayoutLogic.plan(units: displays, selections: selections, order: order,
+                         mainID: mainID, align: align)
     }
 
     var commandText: String {
-        let args = plan().map { "\"\($0.argument)\"" }.joined(separator: " \\\n  ")
-        return args.isEmpty ? "" : "displayplacer \(args)"
+        LayoutLogic.commandText(plan())
     }
 
     // MARK: - 执行
 
     func apply() {
+        // 防重入：正在下发时重复点击/快捷键直接忽略
+        guard !applyInFlight, !isApplying else { return }
         let configs = plan()
         guard !configs.isEmpty else {
-            status = "没有可应用的配置"
+            setStatus("没有可应用的配置", isError: true)
             return
         }
-        let (ok, output) = DisplayService.apply(configs, mainID: mainID)
-        if ok {
-            status = "已应用：\(configs.count) 块屏幕的布局"
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { [weak self] in
-                self?.reload()
+        applyInFlight = true
+        isApplying = true
+        setStatus("正在应用 \(configs.count) 块屏幕的布局…")
+        let generation = reloadGeneration
+        let targetMainID = mainID
+        // 放到后台执行，让进度提示先渲染出来，也避免阻塞主线程
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            let result = DisplayService.apply(configs, mainID: targetMainID)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.applyInFlight = false
+                self.isApplying = false
+                guard generation == self.reloadGeneration else { return }   // 期间刷新过，放弃旧回读
+                let (ok, output) = result
+                if ok {
+                    self.setStatus("已应用：\(configs.count) 块屏幕的布局，正在回读确认…")
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { [weak self] in
+                        guard let self, !self.isApplying else { return }
+                        self.reload()
+                    }
+                } else {
+                    self.setStatus("应用失败：\(output)", isError: true)
+                }
             }
-        } else {
-            status = "应用失败：\(output)"
         }
     }
 
@@ -190,6 +239,6 @@ final class AppStore: ObservableObject {
         guard !text.isEmpty else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
-        status = "命令已复制到剪贴板"
+        setStatus("命令已复制到剪贴板")
     }
 }
