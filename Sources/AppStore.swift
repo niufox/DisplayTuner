@@ -1,6 +1,11 @@
 import SwiftUI
 import Combine
 
+/// 串行执行 displayplacer：避免多个 apply 并发下发冲突配置。
+private enum DisplayApplyQueue {
+    static let shared = DispatchQueue(label: "io.github.displaytuner.apply", qos: .userInitiated)
+}
+
 @MainActor
 final class AppStore: ObservableObject {
 
@@ -10,7 +15,11 @@ final class AppStore: ObservableObject {
     /// 从左到右的排列顺序
     @Published private(set) var order: [String] = []
     @Published private(set) var mainID: String = ""
-    @Published var align: AlignMode = .center
+    @Published var align: AlignMode = .center {
+        didSet {
+            if align != oldValue { markChanged() }
+        }
+    }
     @Published var status: String = "正在读取显示器…"
     @Published private(set) var statusIsError = false
     @Published var isAvailable = true
@@ -23,43 +32,94 @@ final class AppStore: ObservableObject {
 
     private var applyInFlight = false
     private var reloadGeneration = 0
+    private var pendingReloadWork: DispatchWorkItem?
+    private var confirmReloadWork: DispatchWorkItem?
 
     var maxDisplays: Int { 6 }
 
+    // MARK: - 调度辅助
+
+    /// 取消尚未开始的自动回读；手动刷新 / 新 apply / 新编辑都会使旧的延迟回读失效。
+    private func cancelScheduledReloads() {
+        pendingReloadWork?.cancel()
+        pendingReloadWork = nil
+        confirmReloadWork?.cancel()
+        confirmReloadWork = nil
+    }
+
+    private func scheduleConfirmReload() {
+        confirmReloadWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.confirmReloadWork = nil
+            guard !self.applyInFlight, !self.hasPendingChanges, !self.statusIsError else { return }
+            self.reload()
+        }
+        confirmReloadWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: work)
+    }
+
     // MARK: - 读取
 
+    /// 手动刷新：可打断自动回读，但 apply 进行中忽略（由 apply 自己负责最终结果）。
     func reload() {
+        guard !applyInFlight else { return }
+        cancelScheduledReloads()
+        performReload(clearOnFailure: false)
+    }
+
+    /// 后台自动回读（热插拔 / 唤醒 / apply 后确认）：apply 进行中直接忽略，避免丢弃 apply 结果。
+    func reloadAutomatically(delay: TimeInterval = 0) {
+        guard !applyInFlight else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pendingReloadWork = nil
+            guard !self.applyInFlight else { return }
+            self.performReload(clearOnFailure: false)
+        }
+        pendingReloadWork?.cancel()
+        pendingReloadWork = work
+        if delay > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        } else {
+            work.perform()
+        }
+    }
+
+    /// 实际回读：后台执行 displayplacer，所有状态写入前统一校验 generation。
+    /// 瞬时失败（工具报错/空列表）保留上次有效状态，只呈现错误提示。
+    private func performReload(clearOnFailure: Bool) {
         reloadGeneration += 1
         let generation = reloadGeneration
-        isAvailable = DisplayService.isAvailable
-        guard isAvailable else {
-            setStatus("未安装 displayplacer，请先执行：brew install displayplacer", isError: true)
-            displays = []
-            selections = [:]
-            order = []
-            mainID = ""
-            hasPendingChanges = false
-            return
-        }
+        let available = DisplayService.isAvailable
 
-        let (code, output) = DisplayService.run(["list"])
-        guard code == 0 else {
-            setStatus(DisplayService.describeFailure(code: code, output: output), isError: true)
-            displays = []
-            selections = [:]
-            order = []
-            mainID = ""
-            hasPendingChanges = false
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            let result: (code: Int32, output: String) = available
+                ? DisplayService.run(["list"])
+                : (-1, "找不到 displayplacer，请先执行：brew install displayplacer")
+            DispatchQueue.main.async { [weak self] in
+                guard let self, generation == self.reloadGeneration else { return }
+                self.applyReloadResult(available: available, result: result, clearOnFailure: clearOnFailure)
+            }
+        }
+    }
+
+    private func applyReloadResult(available: Bool, result: (code: Int32, output: String), clearOnFailure: Bool) {
+        isAvailable = available
+        guard available else {
+            setStatus("未安装 displayplacer，请先执行：brew install displayplacer", isError: true)
+            if clearOnFailure { clearDisplays() }
             return
         }
-        let list = DisplayService.parseList(output)
-        displays = list
+        guard result.code == 0 else {
+            setStatus(DisplayService.describeFailure(code: result.code, output: result.output), isError: true)
+            if clearOnFailure { clearDisplays() }
+            return
+        }
+        let list = DisplayService.parseList(result.output)
         guard !list.isEmpty else {
             setStatus("没有检测到显示器（热插拔或休眠后可按「刷新」重试）", isError: true)
-            selections = [:]
-            order = []
-            mainID = ""
-            hasPendingChanges = false
+            if clearOnFailure { clearDisplays() }
             return
         }
 
@@ -90,9 +150,17 @@ final class AppStore: ObservableObject {
             let hz = hzOptions.contains(unit.hz) ? unit.hz : (hzOptions.first ?? unit.hz)
             newSelections[unit.id] = Selection(size: size, hz: hz, rotation: rotation)
         }
+        displays = list
         selections = newSelections
-        guard generation == reloadGeneration else { return }
         setStatus("已读取 \(list.count) 块屏幕，当前布局与系统一致")
+        hasPendingChanges = false
+    }
+
+    private func clearDisplays() {
+        displays = []
+        selections = [:]
+        order = []
+        mainID = ""
         hasPendingChanges = false
     }
 
@@ -103,6 +171,8 @@ final class AppStore: ObservableObject {
 
     private func markChanged() {
         hasPendingChanges = true
+        confirmReloadWork?.cancel()
+        confirmReloadWork = nil
         if !statusIsError { status = "布局已调整，点「应用布局」生效" }
     }
 
@@ -112,8 +182,7 @@ final class AppStore: ObservableObject {
 
     /// "2304x1296" -> 2985984
     private static func area(_ resolution: String) -> Int {
-        let parts = resolution.lowercased().split(separator: "x")
-        guard parts.count == 2, let w = Int(parts[0]), let h = Int(parts[1]) else { return 0 }
+        guard let (w, h) = LayoutLogic.parseSize(resolution) else { return 0 }
         return w * h
     }
 
@@ -194,7 +263,7 @@ final class AppStore: ObservableObject {
     }
 
     var commandText: String {
-        LayoutLogic.commandText(plan())
+        LayoutLogic.commandText(plan(), mainID: mainID)
     }
 
     // MARK: - 执行
@@ -207,26 +276,22 @@ final class AppStore: ObservableObject {
             setStatus("没有可应用的配置", isError: true)
             return
         }
+        cancelScheduledReloads()
         applyInFlight = true
         isApplying = true
         setStatus("正在应用 \(configs.count) 块屏幕的布局…")
-        let generation = reloadGeneration
         let targetMainID = mainID
-        // 放到后台执行，让进度提示先渲染出来，也避免阻塞主线程
-        DispatchQueue.global(qos: .userInitiated).async { [self] in
+        // 串行队列 + 后台执行：进度提示先渲染，也不阻塞主线程；自动回读在 apply 期间被忽略
+        DisplayApplyQueue.shared.async { [self] in
             let result = DisplayService.apply(configs, mainID: targetMainID)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.applyInFlight = false
                 self.isApplying = false
-                guard generation == self.reloadGeneration else { return }   // 期间刷新过，放弃旧回读
                 let (ok, output) = result
                 if ok {
                     self.setStatus("已应用：\(configs.count) 块屏幕的布局，正在回读确认…")
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { [weak self] in
-                        guard let self, !self.isApplying else { return }
-                        self.reload()
-                    }
+                    self.scheduleConfirmReload()
                 } else {
                     self.setStatus("应用失败：\(output)", isError: true)
                 }

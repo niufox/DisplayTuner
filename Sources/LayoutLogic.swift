@@ -12,7 +12,8 @@ enum LayoutLogic {
         let normalized = text.lowercased()
             .replacingOccurrences(of: "×", with: "x")
             .replacingOccurrences(of: "*", with: "x")
-        let parts = normalized.split(separator: "x")
+        // 必须恰好一个分隔符：拒绝 "1920x1080x60" 之类的多余 x
+        let parts = normalized.components(separatedBy: "x")
         guard parts.count == 2,
               let w = Int(parts[0]), let h = Int(parts[1]),
               (1...16384).contains(w), (1...16384).contains(h) else { return nil }
@@ -27,19 +28,33 @@ enum LayoutLogic {
 
     /// 刷新率防御：非正数直接回退。
     static func normalizeHz(_ raw: Int?, fallback: Int) -> Int {
-        guard let raw, raw > 0 else { return max(1, fallback) }
+        guard let raw, (1...1000).contains(raw) else { return max(1, min(1000, fallback)) }
         return raw
     }
 
-    /// 命令参数转义：避免 id 含空格/引号时拼接出错误命令。
+    /// 命令参数转义：覆盖 shell 元字符、反引号、$、换行与制表符。
     static func shellQuote(_ value: String) -> String {
-        "\"\(value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\""))\""
+        var escaped = ""
+        for ch in value {
+            switch ch {
+            case "\\", "\"", "$", "`":
+                escaped.append("\\")
+                escaped.append(ch)
+            case "\n": escaped += "\\n"
+            case "\r": escaped += "\\r"
+            case "\t": escaped += "\\t"
+            default: escaped.append(ch)
+            }
+        }
+        return "\"\(escaped)\""
     }
 
-    /// 生成 displayplacer 命令行文本（GUI「复制命令」与 CLI 共用）。
-    static func commandText(_ configs: [DisplayConfig]) -> String {
+    /// 生成 displayplacer 命令行文本（GUI「复制命令」与真实 apply 共用主屏优先顺序）。
+    static func commandText(_ configs: [DisplayConfig], mainID: String = "") -> String {
         guard !configs.isEmpty else { return "" }
-        return "displayplacer " + configs.map { shellQuote($0.argument) }.joined(separator: " \\\n  ")
+        return "displayplacer " + orderedForApply(configs, mainID: mainID)
+            .map { shellQuote($0.argument) }
+            .joined(separator: " \\\n  ")
     }
 
     /// 主屏排最前下发，避免 displayplacer 选错主屏。
@@ -161,15 +176,20 @@ enum LayoutLogic {
         guard args.count > 2, let size = parseSize(args[2]) else { return nil }
         var hz: Int? = nil
         var rotation: Int? = nil
+        var seenHz = false
+        var seenRot = false
         var i = 3
         while i < args.count {
             let key = args[i]
             guard i + 1 < args.count, let value = Int(args[i + 1]) else { return nil }
             switch key {
             case "--hz":
-                guard value > 0 else { return nil }
+                guard !seenHz, (1...1000).contains(value) else { return nil }
+                seenHz = true
                 hz = value
             case "--rot":
+                guard !seenRot else { return nil }
+                seenRot = true
                 guard [0, 90, 180, 270].contains(value) else { return nil }
                 rotation = value
             default:

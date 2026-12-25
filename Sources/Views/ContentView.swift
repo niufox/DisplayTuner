@@ -45,10 +45,10 @@ struct ContentView: View {
         }
         // 显示器热插拔 / 休眠唤醒后自动回读，避免界面停留在新旧状态之间
         .onReceive(NotificationCenter.default.publisher(for: NSWorkspace.screensDidWakeNotification)) { _ in
-            store.reload()
+            store.reloadAutomatically()
         }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("NSApplicationDidChangeScreenParametersNotification"))) { _ in
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { store.reload() }
+            store.reloadAutomatically(delay: 0.4)
         }
     }
 
@@ -67,11 +67,12 @@ struct ContentView: View {
             Spacer()
 
             Button {
-                store.reload()
+                store.reloadAutomatically()
             } label: {
                 Label("刷新", systemImage: "arrow.clockwise")
             }
             .controlSize(.regular)
+            .disabled(store.isApplying)
 
             Button {
                 store.apply()

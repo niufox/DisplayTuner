@@ -229,6 +229,49 @@ enum CLI {
               && LayoutLogic.filterDisplays(units, query: "不存在").isEmpty)
         check("工具缺失时错误描述明确",
               DisplayService.isAvailable || DisplayService.describeFailure(code: -1, output: "").contains("displayplacer"))
+        // ---- P1 / P2 边界回归 ----
+
+        // P1-3：命令主屏顺序与真实 apply 同源（主屏非首位时首项为主屏）
+        let cmdMainSecond = LayoutLogic.commandText(planTop, mainID: "AAA-1")
+        check("P1-3 复制命令与 apply 主屏顺序同源",
+              cmdMainSecond.hasPrefix("displayplacer \"id:AAA-1")
+              && LayoutLogic.commandText(planCenter, mainID: "AAA-1").hasPrefix("displayplacer \"id:AAA-1"))
+        // P1-3：AppStore.commandText 与 DisplayService.apply 使用同一顺序
+        let storeCmd = LayoutLogic.commandText(LayoutLogic.orderedForApply(planTop, mainID: "AAA-1"), mainID: "AAA-1")
+        check("P1-3 主屏首项与实际下发参数一致", storeCmd == cmdMainSecond)
+
+        // P2-1：反序括号 / 缺右括号不崩溃
+        let reversedOrigin = "Origin: )0,0( - main display"
+        check("P2-1 反序括号解析不崩溃",
+              DisplayService.parseList("Persistent screen id: X\n\(reversedOrigin)\n").first?.ox == 0)
+        check("P2-1 畸形 Origin 行不崩溃",
+              DisplayService.parseList("Persistent screen id: X\nOrigin: (1,2\n").first?.oy == 0)
+
+        // P2-3：shell 元字符转义
+        let quoted = LayoutLogic.shellQuote("id:a$b`c\"d\\e\nf")
+        check("P2-3 shellQuote 转义 $ ` \" \\ 换行",
+              quoted.contains("\\$") && quoted.contains("\\`")
+              && quoted.contains("\\\"") && quoted.contains("\\\\")
+              && quoted.contains("\\n") && !quoted.contains("\n"))
+        check("P2-3 普通 id 转义保持可读", LayoutLogic.shellQuote("id:AAA-1") == "\"id:AAA-1\"")
+
+        // P2-4：parseSize 拒绝多余 x、parseApplyOptions 拒绝重复参数与超限 hz
+        check("P2-4 parseSize 拒绝多余分隔符",
+              LayoutLogic.parseSize("1920x1080x60") == nil
+              && LayoutLogic.parseSize("1920x1080x") == nil
+              && LayoutLogic.parseSize("x1920x1080") == nil)
+        check("P2-4 parseApplyOptions 拒绝重复 --hz / --rot 与超限 hz",
+              LayoutLogic.parseApplyOptions(["t", "--apply", "1920x1080", "--hz", "60", "--hz", "120"]) == nil
+              && LayoutLogic.parseApplyOptions(["t", "--apply", "1920x1080", "--rot", "0", "--rot", "90"]) == nil
+              && LayoutLogic.parseApplyOptions(["t", "--apply", "1920x1080", "--hz", "1001"]) == nil
+              && LayoutLogic.normalizeHz(2000, fallback: 60) == 60)
+
+        // P2-10：恒真断言改为实际检查（比较 order / 对齐 / 筛选等真实输入）
+        check("P2-10 对齐与顺序对坐标产生实际影响",
+              planTop[0].oy == 0 && planBottom[0].oy == 1920 - 1080
+              && planCenter[0].oy == (1920 - 1080) / 2
+              && LayoutLogic.plan(units: units, selections: selections,
+                                  order: ["BBB-2", "AAA-1"], mainID: "AAA-1", align: .center)[0].id == "BBB-2")
         print("---- 结果：\(failed == 0 ? "全部通过" : "\(failed) 项失败")（\(passed) PASS / \(failed) FAIL）----")
         exit(failed == 0 ? 0 : 1)
     }
