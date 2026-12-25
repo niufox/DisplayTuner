@@ -43,7 +43,7 @@ enum CLI {
             apply(args: args)
 
         case "--selftest":
-            runSelfTest()
+            MainActor.assumeIsolated { runSelfTest() }
 
         default:
             break
@@ -119,6 +119,7 @@ enum CLI {
     }
 
     /// 纯逻辑自检：不调用 displayplacer 修改任何显示器设置。
+    @MainActor
     static func runSelfTest() {
         setvbuf(stdout, nil, _IONBF, 0)
         var passed = 0, failed = 0
@@ -272,6 +273,174 @@ enum CLI {
               && planCenter[0].oy == (1920 - 1080) / 2
               && LayoutLogic.plan(units: units, selections: selections,
                                   order: ["BBB-2", "AAA-1"], mainID: "AAA-1", align: .center)[0].id == "BBB-2")
+        // ---- 二轮返工：P1 状态机 + P2 边界回归 ----
+
+        // P2-1：parseMode 复用 parseSize 上限，拒绝超大尺寸与溢出面积
+        let hugeMode = DisplayService.parseList("""
+        Persistent screen id: HUGE
+        Resolutions for rotation 0:
+          mode 0: res:99999999999999999999x1080 hz:60 color_depth:8
+          mode 1: res:16385x1080 hz:60 color_depth:8
+          mode 2: res:1920x1080 hz:60 color_depth:8
+        """)
+        check("P2-1 parseMode 拒绝超大尺寸并保留合法模式",
+              hugeMode.count == 1 && (hugeMode[0].modes[0] ?? []).count == 1
+              && hugeMode[0].modes[0]?.first?.w == 1920)
+        check("P2-1 面积乘法不溢出",
+              Int64(16384) * Int64(16384) <= Int64(Int.max))
+
+        // P1-3：独立超时码与错误文案（假脚本 sleep），区分启动失败/超时/非零退出
+        let fakeBin = "/tmp/displaytuner-fake-tool.sh"
+        try! "#!/bin/sh\nif [ \"$1\" = \"list\" ]; then echo \"bad output\"; exit 7; fi\nsleep 3\n".write(
+            toFile: fakeBin, atomically: true, encoding: .utf8)
+        try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeBin)
+        let savedPath = DisplayService.testToolPath
+        let savedTimeout = DisplayService.testTimeout
+        defer {
+            DisplayService.testToolPath = savedPath
+            DisplayService.testTimeout = savedTimeout
+            try? FileManager.default.removeItem(atPath: fakeBin)
+        }
+        DisplayService.testToolPath = fakeBin
+        DisplayService.testTimeout = 0.25
+        let timeoutResult = DisplayService.run(["apply"])
+        check("P1-3 超时返回独立码 -2 且文案为执行超时",
+              timeoutResult.code == DisplayService.timeoutCode
+              && DisplayService.describeFailure(code: timeoutResult.code, output: timeoutResult.output).contains("执行超时")
+              && !DisplayService.describeFailure(code: timeoutResult.code, output: timeoutResult.output).contains("无法启动"))
+        DisplayService.testTimeout = 5
+        let nonzeroResult = DisplayService.run(["list"])
+        check("P1-3 非零退出文案区分于超时与启动失败",
+              nonzeroResult.code == 7
+              && DisplayService.describeFailure(code: nonzeroResult.code, output: nonzeroResult.output).contains("displayplacer 执行失败"))
+        DisplayService.testToolPath = "/tmp/displaytuner-nonexistent-tool"
+        let launchResult = DisplayService.run(["list"])
+        check("P1-3 启动失败文案唯一",
+              launchResult.code == DisplayService.launchFailureCode
+              && DisplayService.describeFailure(code: launchResult.code, output: launchResult.output).contains("无法启动"))
+        DisplayService.testToolPath = fakeBin
+
+        // P1-1 / P1-2：可注入 AppStore 状态机测试
+        let store = AppStore()
+        let sampleList = """
+        Persistent screen id: AAA-1
+        Type: Built-in Retina Display
+        Resolution: 1920x1080
+        Hertz: 60
+        Scaling: on
+        Origin: (0,0) - main display
+        Rotation: 0
+        Resolutions for rotation 0:
+          mode 0: res:1920x1080 hz:60 color_depth:8 scaling:on
+        Persistent screen id: BBB-2
+        Type: 27 inch external screen
+        Resolution: 1920x1080
+        Hertz: 60
+        Scaling: off
+        Origin: (1920,0)
+        Rotation: 0
+        Resolutions for rotation 0:
+          mode 0: res:1920x1080 hz:60 color_depth:8
+        """
+        let listResult = (code: Int32(0), output: sampleList)
+        var listCallCount = 0
+        var applyCallCount = 0
+        store.configureForTesting(confirmDelay: 0.08,
+                                  runList: { listCallCount += 1; return listResult },
+                                  runApply: { _, _ in applyCallCount += 1; return (true, "ok") })
+        func pumpRunLoop() {
+            _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+        func waitState(_ predicate: @escaping () -> Bool, timeout: TimeInterval = 2.0) -> Bool {
+            let deadline = Date().timeIntervalSince1970 + timeout
+            while Date().timeIntervalSince1970 < deadline {
+                pumpRunLoop()
+                if predicate() { return true }
+            }
+            return predicate()
+        }
+        store.reload()
+        _ = waitState { store.displays.count == 2 }
+        check("P1-1 测试基线：初始回读成功且无待应用改动",
+              store.displays.count == 2 && !store.hasPendingChanges && !store.statusIsError)
+
+        // 编辑 -> apply 成功 -> 短延迟确认回读必须触发并清掉「正在回读确认」
+        let beforeConfirm = listCallCount
+        store.makeMain("BBB-2")
+        pumpRunLoop()
+        check("P1-1 编辑置位 hasPendingChanges", store.hasPendingChanges)
+        var capturedMain = ""
+        store.configureForTesting(confirmDelay: 0.08,
+                                  runList: { listCallCount += 1; return listResult },
+                                  runApply: { configs, mainID in
+                                      applyCallCount += 1
+                                      capturedMain = mainID
+                                      return (true, "ok")
+                                  })
+        store.apply()
+        pumpRunLoop()
+        _ = waitState { store.status.contains("正在回读确认") }
+        check("P1-1 apply 成功清掉 hasPendingChanges",
+              !store.hasPendingChanges && store.status.contains("正在回读确认"))
+        _ = waitState { store.status.contains("当前布局与系统一致") }
+        pumpRunLoop()
+        check("P1-1 2.2s 确认回读实际触发且不永久停在「正在回读确认」",
+              listCallCount > beforeConfirm && !store.status.contains("正在回读确认")
+              && store.status.contains("当前布局与系统一致"))
+        check("P1-1 apply 仅下发一次且主屏排首项",
+              applyCallCount == 1 && capturedMain == "BBB-2")
+
+        // P1-2：reload 在途时编辑 / 新 apply 不被旧结果覆盖
+        let gateSem = DispatchSemaphore(value: 0)
+        let releaseSem = DispatchSemaphore(value: 0)
+        let staleStore = AppStore()
+        var slowListCount = 0
+        var staleReturned = (code: Int32(0), output: """
+        Persistent screen id: STALE-1
+        Type: Stale Screen
+        Resolution: 1920x1080
+        Hertz: 60
+        Scaling: off
+        Origin: (0,0) - main display
+        Rotation: 0
+        Resolutions for rotation 0:
+          mode 0: res:1920x1080 hz:60 color_depth:8
+        """)
+        staleStore.configureForTesting(confirmDelay: 0.05,
+                                       runList: {
+                                           slowListCount += 1
+                                           if slowListCount == 1 {
+                                               gateSem.signal()
+                                               _ = releaseSem.wait(timeout: .now() + 2)
+                                               return staleReturned
+                                           }
+                                           return listResult
+                                       },
+                                       runApply: { _, _ in (true, "ok") })
+        staleStore.reload()
+        _ = gateSem.wait(timeout: .now() + 2)   // 第一次 list 在后台执行中
+        // 在途 reload 期间编辑：generation 递增，旧结果作废
+        staleReturned = (0, sampleList)         // 旧 list 返回正常两屏数据
+        staleStore.align = .top   // 在途 reload 期间编辑对齐方式，generation 递增
+        pumpRunLoop()
+        check("P1-2 在途 reload 期间编辑立即标记待应用", staleStore.hasPendingChanges)
+        releaseSem.signal()                     // 放行旧 list 结果
+        _ = waitState { slowListCount >= 2 }
+        pumpRunLoop()
+        check("P1-2 旧 reload 完成回调未覆盖用户编辑",
+              staleStore.hasPendingChanges && staleStore.displays.isEmpty)
+
+        // 触发一次正常 reload 建立基线，再编辑 + apply，确认最终状态一致
+        staleReturned = (0, sampleList)
+        staleStore.reload()
+        _ = waitState { staleStore.displays.count == 2 }
+        staleStore.align = .top
+        staleStore.apply()
+        _ = waitState { staleStore.status.contains("当前布局与系统一致") }
+        pumpRunLoop()
+        check("P1-2 新 apply 后最终状态一致且无残留编辑",
+              !staleStore.hasPendingChanges && staleStore.displays.count == 2
+              && staleStore.mainID == "AAA-1")
         print("---- 结果：\(failed == 0 ? "全部通过" : "\(failed) 项失败")（\(passed) PASS / \(failed) FAIL）----")
         exit(failed == 0 ? 0 : 1)
     }

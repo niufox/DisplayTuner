@@ -34,6 +34,18 @@ final class AppStore: ObservableObject {
     private var reloadGeneration = 0
     private var pendingReloadWork: DispatchWorkItem?
     private var confirmReloadWork: DispatchWorkItem?
+    /// 可注入的确认回读延迟与命令执行器，供自检回归状态机
+    private var confirmDelay: TimeInterval = 2.2
+    private var runList: () -> (code: Int32, output: String) = { DisplayService.run(["list"]) }
+    private var runApply: ([DisplayConfig], String) -> (Bool, String) = { DisplayService.apply($0, mainID: $1) }
+
+    func configureForTesting(confirmDelay: TimeInterval,
+                             runList: @escaping () -> (code: Int32, output: String),
+                             runApply: @escaping ([DisplayConfig], String) -> (Bool, String)) {
+        self.confirmDelay = confirmDelay
+        self.runList = runList
+        self.runApply = runApply
+    }
 
     var maxDisplays: Int { 6 }
 
@@ -56,7 +68,7 @@ final class AppStore: ObservableObject {
             self.reload()
         }
         confirmReloadWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + confirmDelay, execute: work)
     }
 
     // MARK: - 读取
@@ -71,10 +83,11 @@ final class AppStore: ObservableObject {
     /// 后台自动回读（热插拔 / 唤醒 / apply 后确认）：apply 进行中直接忽略，避免丢弃 apply 结果。
     func reloadAutomatically(delay: TimeInterval = 0) {
         guard !applyInFlight else { return }
+        let generation = reloadGeneration
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.pendingReloadWork = nil
-            guard !self.applyInFlight else { return }
+            guard !self.applyInFlight, generation == self.reloadGeneration else { return }
             self.performReload(clearOnFailure: false)
         }
         pendingReloadWork?.cancel()
@@ -92,13 +105,13 @@ final class AppStore: ObservableObject {
         reloadGeneration += 1
         let generation = reloadGeneration
         let available = DisplayService.isAvailable
+        let captureList = runList
 
         DispatchQueue.global(qos: .userInitiated).async { [self] in
-            let result: (code: Int32, output: String) = available
-                ? DisplayService.run(["list"])
-                : (-1, "找不到 displayplacer，请先执行：brew install displayplacer")
+            let result = available ? captureList()
+                : (DisplayService.launchFailureCode, "找不到 displayplacer，请先执行：brew install displayplacer")
             DispatchQueue.main.async { [weak self] in
-                guard let self, generation == self.reloadGeneration else { return }
+                guard let self, generation == self.reloadGeneration, !self.applyInFlight else { return }
                 self.applyReloadResult(available: available, result: result, clearOnFailure: clearOnFailure)
             }
         }
@@ -170,9 +183,10 @@ final class AppStore: ObservableObject {
     }
 
     private func markChanged() {
+        // 递增统一 generation：任何在途 reload 的结果都作废
+        reloadGeneration += 1
+        cancelScheduledReloads()
         hasPendingChanges = true
-        confirmReloadWork?.cancel()
-        confirmReloadWork = nil
         if !statusIsError { status = "布局已调整，点「应用布局」生效" }
     }
 
@@ -277,19 +291,24 @@ final class AppStore: ObservableObject {
             return
         }
         cancelScheduledReloads()
+        reloadGeneration += 1  // 作废所有在途 reload
         applyInFlight = true
         isApplying = true
         setStatus("正在应用 \(configs.count) 块屏幕的布局…")
         let targetMainID = mainID
+        let captureApply = runApply
         // 串行队列 + 后台执行：进度提示先渲染，也不阻塞主线程；自动回读在 apply 期间被忽略
         DisplayApplyQueue.shared.async { [self] in
-            let result = DisplayService.apply(configs, mainID: targetMainID)
+            let result = captureApply(configs, targetMainID)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.applyInFlight = false
                 self.isApplying = false
                 let (ok, output) = result
                 if ok {
+                    // 配置已下发成功，清掉待应用标记，否则确认回读会被自身守卫跳过
+                    self.hasPendingChanges = false
+                    self.reloadGeneration += 1
                     self.setStatus("已应用：\(configs.count) 块屏幕的布局，正在回读确认…")
                     self.scheduleConfirmReload()
                 } else {

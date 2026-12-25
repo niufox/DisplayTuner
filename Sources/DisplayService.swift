@@ -2,9 +2,17 @@ import Foundation
 
 /// 与 displayplacer 命令行工具交互的薄封装。
 enum DisplayService {
+    /// 独立结果码：无法启动 = -1，执行超时 = -2，其余沿用进程退出码。
+    static let launchFailureCode: Int32 = -1
+    static let timeoutCode: Int32 = -2
+
+    /// 可注入的命令路径与超时，供自检验证；nil 表示按默认探测。
+    static var testToolPath: String? = nil
+    static var testTimeout: TimeInterval? = nil
 
     /// Homebrew 的两个常见安装前缀
     static var toolPath: String? {
+        if let testToolPath { return testToolPath }
         let candidates = [
             "/opt/homebrew/bin/displayplacer",
             "/usr/local/bin/displayplacer"
@@ -16,14 +24,14 @@ enum DisplayService {
 
     @discardableResult
     static func run(_ arguments: [String]) -> (code: Int32, output: String) {
-        run(arguments, timeout: 10)
+        run(arguments, timeout: testTimeout ?? 10)
     }
 
     /// 执行 displayplacer；带超时与有损 UTF-8 解码，避免子进程卡死主线程或非法字节导致输出丢失。
     @discardableResult
     static func run(_ arguments: [String], timeout: TimeInterval) -> (code: Int32, output: String) {
         guard let path = toolPath else {
-            return (-1, "找不到 displayplacer，请先执行：brew install displayplacer")
+            return (Self.launchFailureCode, "找不到 displayplacer，请先执行：brew install displayplacer")
         }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
@@ -38,7 +46,7 @@ enum DisplayService {
         do {
             try process.run()
         } catch {
-            return (-1, error.localizedDescription)
+            return (Self.launchFailureCode, error.localizedDescription)
         }
 
         // 在另一个队列持续排空管道，避免子进程写满 64KB 缓冲区导致 waitUntilExit 永久挂起
@@ -56,7 +64,6 @@ enum DisplayService {
             readGroup.leave()
         }
 
-        var timedOut = false
         let deadline = DispatchTime.now() + timeout
         let termGroup = DispatchGroup()
         termGroup.enter()
@@ -64,29 +71,38 @@ enum DisplayService {
             process.waitUntilExit()
             termGroup.leave()
         }
-        if termGroup.wait(timeout: deadline) != .success {
-            timedOut = true
+        // 先等待进程退出；只有退出确认后仍未结束才算超时
+        let timedOut = termGroup.wait(timeout: deadline) != .success
+        if timedOut {
             if process.isRunning { process.terminate() }
             _ = termGroup.wait(timeout: .now() + 1)
             if process.isRunning { kill(process.processIdentifier, SIGKILL) }
             _ = termGroup.wait(timeout: .now() + 1)
         }
+        // 进程已退出，关闭写端后等待读线程收尾并回收句柄
+        try? pipe.fileHandleForWriting.close()
         _ = readGroup.wait(timeout: .now() + 1)
+        try? outPipe.close()
         dataLock.lock()
         let collected = data
         dataLock.unlock()
         let output = String(decoding: collected, as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if timedOut {
-            return (-1, "displayplacer 执行超时（\(Int(timeout)) 秒）" + (output.isEmpty ? "" : "：\(output)"))
+            return (Self.timeoutCode, "displayplacer 执行超时（\(Int(timeout)) 秒）" + (output.isEmpty ? "" : "：\(output)"))
         }
         return (process.terminationStatus, output)
     }
 
-    /// 更友好的错误描述：区分「工具缺失」「启动失败」「工具返回非零」。
+    /// 更友好的错误描述：区分「工具缺失 / 启动失败」「执行超时」「工具返回非零」。
     static func describeFailure(code: Int32, output: String) -> String {
         if toolPath == nil { return "找不到 displayplacer，请先执行：brew install displayplacer" }
-        if code == -1 { return output.isEmpty ? "无法启动 displayplacer" : "无法启动 displayplacer：\(output)" }
+        if code == Self.launchFailureCode {
+            return output.isEmpty ? "无法启动 displayplacer" : "无法启动 displayplacer：\(output)"
+        }
+        if code == Self.timeoutCode {
+            return output.isEmpty ? "displayplacer 执行超时" : "displayplacer 执行超时：\(output)"
+        }
         let detail = output.isEmpty ? "退出码 \(code)" : output
         return "displayplacer 执行失败：\(detail)"
     }
@@ -154,16 +170,17 @@ enum DisplayService {
         var mode = DisplayMode(w: 0, h: 0, hz: 0, scaling: false)
         for token in line.split(separator: " ") {
             if token.hasPrefix("res:") {
-                let parts = token.dropFirst(4).split(separator: "x")
-                guard parts.count == 2, let w = Int(parts[0]), let h = Int(parts[1]) else { continue }
+                guard let (w, h) = LayoutLogic.parseSize(String(token.dropFirst(4))) else { continue }
                 mode.w = w; mode.h = h
             } else if token.hasPrefix("hz:") {
-                mode.hz = Int(token.dropFirst(3)) ?? 0
+                mode.hz = LayoutLogic.normalizeHz(Int(token.dropFirst(3)), fallback: 0)
             } else if token.hasPrefix("scaling:") {
                 mode.scaling = token.hasSuffix("on")
             }
         }
-        return mode.w > 0 && mode.h > 0 ? mode : nil
+        // 乘法改用 Int64 防溢出（1...16384 上限下最大面积约 2.7 亿，不会溢出）
+        let area = Int64(mode.w) * Int64(mode.h)
+        return mode.w > 0 && mode.h > 0 && area <= Int64(Int.max) ? mode : nil
     }
 
     /// "Origin: (-1080,-312) - main display"

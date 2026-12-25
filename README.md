@@ -2,7 +2,7 @@
 
 [![build](https://github.com/niufox/DisplayTuner/actions/workflows/build.yml/badge.svg)](https://github.com/niufox/DisplayTuner/actions/workflows/build.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![macOS 13+](https://img.shields.io/badge/macOS-13%2B-black.svg)](#系统要求)
+[![macOS 14+](https://img.shields.io/badge/macOS-14%2B-black.svg)](#系统要求)
 
 一个给 macOS 用的**多显示器分辨率 / 旋转 / 排列调节工具**：一块屏横放、一块屏竖放，或者三块、四块随便拼，都能在同一个窗口里点几下就配好。
 
@@ -22,7 +22,7 @@ macOS 自带的「显示器」设置能改分辨率，但改不了排列的精�
 
 ## 系统要求
 
-- macOS 13 或更高（在 macOS 26 上验证）
+- macOS 14 或更高（在 macOS 26 上验证）
 - Apple Silicon 或 Intel Mac
 - [displayplacer](https://github.com/jakehilborn/displayplacer)：所有实际的显示模式切换都由它完成
 
