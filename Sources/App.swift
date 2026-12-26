@@ -37,14 +37,13 @@ enum CLI {
             exit(0)
 
         case "--list":
-            list()
+            listScreens()
 
         case "--apply":
-            guard args.count > 2 else {
-                print("用法：displaytuner --apply 2304x1296 [--hz 160] [--rot 90]")
-                exit(2)
-            }
-            apply(size: args[2], args: args)
+            apply(args: args)
+
+        case "--selftest":
+            MainActor.assumeIsolated { SelfTest.run() }
 
         default:
             break
@@ -59,6 +58,7 @@ enum CLI {
       displaytuner --list                列出所有显示器与可用分辨率
       displaytuner --apply 2304x1296     把主屏切到指定分辨率
       displaytuner --apply 1080x1920 --rot 90 --hz 165
+      displaytuner --selftest            运行纯逻辑自检（不改动显示器设置）
       displaytuner --version
 
     说明:
@@ -67,8 +67,13 @@ enum CLI {
       依赖   brew install displayplacer
     """
 
-    private static func list() {
-        let screens = DisplayService.list()
+    private static func listScreens() {
+        let (code, output) = DisplayService.run(["list"])
+        guard code == 0 else {
+            print(DisplayService.describeFailure(code: code, output: output))
+            exit(1)
+        }
+        let screens = DisplayService.parseList(output)
         guard !screens.isEmpty else {
             print("未检测到显示器（可能缺少 displayplacer）")
             exit(1)
@@ -83,41 +88,33 @@ enum CLI {
         exit(0)
     }
 
-    private static func apply(size text: String, args: [String]) {
-        let screens = DisplayService.list()
+    private static func apply(args: [String]) {
+        guard let options = LayoutLogic.parseApplyOptions(args) else {
+            print("用法：displaytuner --apply 2304x1296 [--hz 160] [--rot 90]")
+            exit(2)
+        }
+        let (code, output) = DisplayService.run(["list"])
+        guard code == 0 else {
+            print(DisplayService.describeFailure(code: code, output: output))
+            exit(1)
+        }
+        let screens = DisplayService.parseList(output)
         guard let main = screens.first(where: { $0.isMain }) ?? screens.first else {
             print("未检测到显示器")
             exit(1)
         }
 
-        let normalized = text.lowercased().replacingOccurrences(of: "×", with: "x").replacingOccurrences(of: "*", with: "x")
-        let parts = normalized.split(separator: "x")
-        guard parts.count == 2, let w = Int(parts[0]), let h = Int(parts[1]) else {
-            print("分辨率格式不对，示例：2304x1296")
-            exit(2)
-        }
-
-        var rotation = main.rotation
-        if let i = args.firstIndex(of: "--rot"), i + 1 < args.count, let value = Int(args[i + 1]) {
-            rotation = value
-        }
-        let requestedHz: Int? = {
-            guard let i = args.firstIndex(of: "--hz"), i + 1 < args.count else { return nil }
-            return Int(args[i + 1])
-        }()
-
-        let candidates = (main.modes[rotation] ?? []).filter { $0.w == w && $0.h == h }
-        guard !candidates.isEmpty,
-              let mode = candidates.min(by: {
-                  abs($0.hz - (requestedHz ?? main.hz)) < abs($1.hz - (requestedHz ?? main.hz))
-              }) else {
-            print("这块屏在旋转 \(rotation)° 下不支持 \(w)x\(h)")
+        let rotation = LayoutLogic.normalizeRotation(options.rotation ?? main.rotation, fallback: main.rotation)
+        guard let mode = LayoutLogic.bestMode(for: main, w: options.size.w, h: options.size.h,
+                                              rotation: rotation, preferredHz: main.hz,
+                                              requestedHz: options.hz) else {
+            print("这块屏在旋转 \(rotation)° 下不支持 \(options.size.w)x\(options.size.h)")
             exit(1)
         }
 
         let config = DisplayConfig(id: main.id, mode: mode, rotation: rotation, ox: 0, oy: 0)
-        let (ok, output) = DisplayService.apply([config], mainID: main.id)
-        print(ok ? "OK \(w)x\(h) @\(mode.hz)Hz 旋转\(rotation)°" : "FAIL \(output)")
+        let (ok, applyOutput) = DisplayService.apply([config], mainID: main.id)
+        print(ok ? "OK \(mode.w)x\(mode.h) @\(mode.hz)Hz 旋转\(rotation)°" : "FAIL \(applyOutput)")
         exit(ok ? 0 : 1)
     }
 }

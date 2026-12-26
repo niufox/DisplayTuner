@@ -80,32 +80,7 @@ struct DisplayUnit: Identifiable, Hashable {
     }
 
     private func curated(_ list: [DisplayMode]) -> [DisplayMode] {
-        let nativeMax = list.filter { !$0.scaling }.max { $0.w * $0.h < $1.w * $1.h }
-        let nativeKey = nativeMax.map { "\($0.w)x\($0.h)" }
-
-        var best: [String: DisplayMode] = [:]
-        for mode in list {
-            let key = "\(mode.w)x\(mode.h)"
-            let isNativeMax = key == nativeKey
-            guard mode.w >= 1024 || isNativeMax else { continue }
-
-            guard let existing = best[key] else {
-                best[key] = mode
-                continue
-            }
-            // 面板原生分辨率优先非缩放；其余优先 HiDPI；同类型取更高刷新率
-            if isNativeMax {
-                if existing.scaling && !mode.scaling { best[key] = mode }
-            } else if mode.scaling && !existing.scaling {
-                best[key] = mode
-            } else if mode.scaling == existing.scaling && mode.hz > existing.hz {
-                best[key] = mode
-            }
-        }
-
-        return best.values.sorted {
-            ($0.w * $0.h, $0.scaling ? 1 : 0) < ($1.w * $1.h, $1.scaling ? 1 : 0)
-        }
+        LayoutLogic.curatedModes(list)
     }
 
     /// 某个分辨率档位下可选的刷新率（从高到低）
