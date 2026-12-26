@@ -71,9 +71,14 @@ struct DisplayCardView: View {
                     .foregroundStyle(.secondary)
             }
             Text(display.name)
-                .font(.system(size: 10))
+                .font(.system(size: 11))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            Text("当前 \(display.resolution) @\(display.hz)Hz · 旋转 \(display.rotation)° · 原点(\(display.ox),\(display.oy))")
+                .font(.system(size: 9.5))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+                .help("当前系统状态 \(display.resolution) @\(display.hz)Hz 旋转 \(display.rotation)° 原点(\(display.ox),\(display.oy))")
         }
     }
 

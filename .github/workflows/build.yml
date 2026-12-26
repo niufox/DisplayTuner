@@ -10,8 +10,8 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build app bundle
-        run: ./build.sh
+      - name: Build app bundle and run self tests
+        run: ./build.sh --selftest
       - name: Smoke test CLI
         run: ./build/DisplayTuner.app/Contents/MacOS/DisplayTuner --version
       - uses: actions/upload-artifact@v4
