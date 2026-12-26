@@ -119,13 +119,13 @@ enum DisplayService {
     static func parseList(_ output: String) -> [DisplayUnit] {
         var result: [DisplayUnit] = []
         var current = DisplayUnit(id: "", name: "", resolution: "", hz: 0, scaling: false,
-                                  ox: 0, oy: 0, rotation: 0, isMain: false, modes: [:])
+                                  ox: 0, oy: 0, rotation: 0, isMain: false, colorDepth: nil, modes: [:])
         var section: Int? = nil
 
         func flush() {
             if !current.id.isEmpty { result.append(current) }
             current = DisplayUnit(id: "", name: "", resolution: "", hz: 0, scaling: false,
-                                  ox: 0, oy: 0, rotation: 0, isMain: false, modes: [:])
+                                  ox: 0, oy: 0, rotation: 0, isMain: false, colorDepth: nil, modes: [:])
             section = nil
         }
 
@@ -151,6 +151,8 @@ enum DisplayService {
                     current.resolution = String(line.dropFirst(11)).trimmingCharacters(in: .whitespaces)
                 } else if line.hasPrefix("Hertz:") {
                     current.hz = Int(String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces)) ?? 0
+                } else if line.hasPrefix("Color Depth:") {
+                    current.colorDepth = Int(String(line.dropFirst(12)).trimmingCharacters(in: .whitespaces))
                 } else if line.hasPrefix("Scaling:") {
                     current.scaling = line.hasSuffix("on")
                 } else if line.hasPrefix("Rotation:") {
@@ -167,13 +169,15 @@ enum DisplayService {
 
     /// "mode 122: res:1920x1080 hz:160 color_depth:8 scaling:on <-- current mode"
     private static func parseMode(_ line: String) -> DisplayMode? {
-        var mode = DisplayMode(w: 0, h: 0, hz: 0, scaling: false)
+        var mode = DisplayMode(w: 0, h: 0, hz: 0, scaling: false, colorDepth: nil)
         for token in line.split(separator: " ") {
             if token.hasPrefix("res:") {
                 guard let (w, h) = LayoutLogic.parseSize(String(token.dropFirst(4))) else { continue }
                 mode.w = w; mode.h = h
             } else if token.hasPrefix("hz:") {
                 mode.hz = LayoutLogic.normalizeHz(Int(token.dropFirst(3)), fallback: 0)
+            } else if token.hasPrefix("color_depth:") {
+                mode.colorDepth = Int(token.dropFirst(12))
             } else if token.hasPrefix("scaling:") {
                 mode.scaling = token.hasSuffix("on")
             }
@@ -206,7 +210,8 @@ enum DisplayService {
             safe.rotation = LayoutLogic.normalizeRotation(config.rotation)
             safe.mode = DisplayMode(w: max(1, config.mode.w), h: max(1, config.mode.h),
                                     hz: LayoutLogic.normalizeHz(config.mode.hz, fallback: 60),
-                                    scaling: config.mode.scaling)
+                                    scaling: config.mode.scaling,
+                                    colorDepth: config.mode.colorDepth)
             return safe.argument
         }
         let (code, output) = run(args)

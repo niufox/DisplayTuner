@@ -6,6 +6,8 @@ struct DisplayMode: Hashable, Identifiable {
     var h: Int
     var hz: Int
     var scaling: Bool
+    /// displayplacer 枚举出的色深；nil 表示未知，生成命令时省略 color_depth 让其沿用当前值
+    var colorDepth: Int? = nil
 
     /// 同一逻辑分辨率下的所有刷新率归为一档
     var id: String { "\(w)x\(h)-\(scaling ? "hidpi" : "native")" }
@@ -51,6 +53,8 @@ struct DisplayUnit: Identifiable, Hashable {
     var oy: Int
     var rotation: Int
     var isMain: Bool
+    /// 该屏当前 Color Depth（如 4 / 8）；nil 表示未知
+    var colorDepth: Int? = nil
     /// 旋转角度 -> 该角度下可用模式
     var modes: [Int: [DisplayMode]]
 
@@ -100,7 +104,9 @@ struct Selection: Hashable {
     var hz: Int
     var rotation: Int
 
-    var mode: DisplayMode { DisplayMode(w: size.w, h: size.h, hz: hz, scaling: size.scaling) }
+    var mode: DisplayMode {
+        DisplayMode(w: size.w, h: size.h, hz: hz, scaling: size.scaling, colorDepth: size.colorDepth)
+    }
 }
 
 /// 真正下发给 displayplacer 的一条屏幕配置
@@ -110,9 +116,13 @@ struct DisplayConfig {
     var rotation: Int
     var ox: Int
     var oy: Int
+    var colorDepth: Int? = nil
 
     var argument: String {
-        "id:\(id) res:\(mode.w)x\(mode.h) hz:\(mode.hz) color_depth:8 enabled:true "
-        + "scaling:\(mode.scaling ? "on" : "off") origin:(\(ox),\(oy)) degree:\(rotation)"
+        // 色深优先用显式值，其次用枚举模式携带的色深；均未知时省略 color_depth，避免硬编码 8 报错
+        let depth = colorDepth ?? mode.colorDepth
+        let depthField = depth.map { " color_depth:\($0)" } ?? ""
+        return "id:\(id) res:\(mode.w)x\(mode.h) hz:\(mode.hz)\(depthField) enabled:true "
+            + "scaling:\(mode.scaling ? "on" : "off") origin:(\(ox),\(oy)) degree:\(rotation)"
     }
 }

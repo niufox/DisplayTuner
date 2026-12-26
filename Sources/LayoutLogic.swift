@@ -102,7 +102,8 @@ enum LayoutLogic {
             case .center: y = (maxHeight - height) / 2
             }
             return DisplayConfig(id: unit.id, mode: sel.mode,
-                                 rotation: normalizeRotation(sel.rotation), ox: x, oy: y)
+                                 rotation: normalizeRotation(sel.rotation), ox: x, oy: y,
+                                 colorDepth: unit.colorDepth ?? sel.mode.colorDepth)
         }
     }
 

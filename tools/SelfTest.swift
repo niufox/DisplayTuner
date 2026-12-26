@@ -467,6 +467,84 @@ enum SelfTest {
         check("DT-5a 应用成功后确认回读不覆盖新草稿且状态收敛",
               pxApplyCalls == 1 && !pxStore.hasPendingChanges
               && pxStore.status.contains("当前布局与系统一致"))
+
+        // ---- color_depth 真实色深传播回归 ----
+
+        // 单屏 Color Depth: 4：解析真实色深，命令携带 color_depth:4，不再硬编码 8
+        let depth4Sample = """
+        Persistent screen id: E046D875-34F5-4922-B893-515CA4FE6859
+        Type: 31 inch external screen
+        Resolution: 1920x1080
+        Hertz: 60
+        Color Depth: 4
+        Scaling: off
+        Origin: (0,0) - main display
+        Rotation: 0
+        Resolutions for rotation 0:
+          mode 0: res:2048x1152 hz:60 color_depth:4
+          mode 1: res:1920x1080 hz:60 color_depth:4 <-- current mode
+        """
+        let depth4Units = DisplayService.parseList(depth4Sample)
+        check("CD 解析 Color Depth: 4 到 DisplayUnit 与 DisplayMode",
+              depth4Units.count == 1 && depth4Units[0].colorDepth == 4
+              && depth4Units[0].modes[0]?.allSatisfy { $0.colorDepth == 4 } == true)
+        let depth4Config = DisplayConfig(id: depth4Units[0].id,
+                                         mode: depth4Units[0].modes[0]![1],
+                                         rotation: 0, ox: 0, oy: 0,
+                                         colorDepth: depth4Units[0].colorDepth)
+        check("CD 色深 4 命令携带 color_depth:4 且不含 color_depth:8",
+              depth4Config.argument.contains("color_depth:4")
+              && !depth4Config.argument.contains("color_depth:8"))
+        check("CD DisplayService.apply 生成的命令保留真实色深",
+              !LayoutLogic.commandText([depth4Config], mainID: depth4Config.id).contains("color_depth:8")
+              && LayoutLogic.commandText([depth4Config], mainID: depth4Config.id).contains("color_depth:4"))
+
+        // 多屏不同色深互不串扰（4 与 8 并存，各自使用自身色深）
+        let mixedDepthSample = """
+        Persistent screen id: MAIN-4
+        Type: 31 inch external screen
+        Resolution: 1920x1080
+        Hertz: 60
+        Color Depth: 4
+        Scaling: off
+        Origin: (0,0) - main display
+        Rotation: 0
+        Resolutions for rotation 0:
+          mode 0: res:2048x1152 hz:60 color_depth:4
+        Persistent screen id: EXT-8
+        Type: 27 inch external screen
+        Resolution: 2560x1440
+        Hertz: 144
+        Color Depth: 8
+        Scaling: on
+        Origin: (1920,0)
+        Rotation: 0
+        Resolutions for rotation 0:
+          mode 0: res:2560x1440 hz:144 color_depth:8 scaling:on
+        """
+        let mixedUnits = DisplayService.parseList(mixedDepthSample)
+        let mixedConfigs = LayoutLogic.plan(
+            units: mixedUnits,
+            selections: [
+                "MAIN-4": Selection(size: DisplayMode(w: 2048, h: 1152, hz: 60, scaling: false, colorDepth: 4),
+                                    hz: 60, rotation: 0),
+                "EXT-8": Selection(size: DisplayMode(w: 2560, h: 1440, hz: 144, scaling: true, colorDepth: 8),
+                                   hz: 144, rotation: 0),
+            ],
+            order: ["MAIN-4", "EXT-8"], mainID: "MAIN-4", align: .top)
+        let mixedCommand = LayoutLogic.commandText(mixedConfigs, mainID: "MAIN-4")
+        check("CD 多屏不同色深互不串扰（4 与 8 各归其屏）",
+              mixedUnits.count == 2 && mixedUnits[0].colorDepth == 4 && mixedUnits[1].colorDepth == 8
+              && mixedCommand.contains("\"id:MAIN-4 res:2048x1152 hz:60 color_depth:4")
+              && mixedCommand.contains("\"id:EXT-8 res:2560x1440 hz:144 color_depth:8"))
+
+        // 未知色深：省略 color_depth，避免硬编码 8 导致 displayplacer 报 could not find
+        let unknownDepth = DisplayConfig(id: "UNKNOWN",
+                                         mode: DisplayMode(w: 1920, h: 1080, hz: 60, scaling: false),
+                                         rotation: 0, ox: 0, oy: 0)
+        check("CD 未知色深省略 color_depth 字段",
+              !unknownDepth.argument.contains("color_depth")
+              && unknownDepth.argument.hasPrefix("id:UNKNOWN res:1920x1080 hz:60 enabled:true"))
         print("---- 结果：\(failed == 0 ? "全部通过" : "\(failed) 项失败")（\(passed) PASS / \(failed) FAIL）----")
         exit(failed == 0 ? 0 : 1)
     }

@@ -112,7 +112,8 @@ enum CLI {
             exit(1)
         }
 
-        let config = DisplayConfig(id: main.id, mode: mode, rotation: rotation, ox: 0, oy: 0)
+        let config = DisplayConfig(id: main.id, mode: mode, rotation: rotation, ox: 0, oy: 0,
+                                   colorDepth: main.colorDepth ?? mode.colorDepth)
         let (ok, applyOutput) = DisplayService.apply([config], mainID: main.id)
         print(ok ? "OK \(mode.w)x\(mode.h) @\(mode.hz)Hz 旋转\(rotation)°" : "FAIL \(applyOutput)")
         exit(ok ? 0 : 1)
