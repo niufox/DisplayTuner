@@ -103,18 +103,25 @@ DisplayTuner/
 │       └── ArrangePreviewView.swift
 ├── assets/icon.png            # 应用图标源图（1024×1024）
 ├── scripts/make-icon.sh       # PNG → icns
+├── scripts/run-selftest.sh    # 纯逻辑自检（无需 Xcode 宏插件）
+├── tools/SelfTest.swift       # 纯逻辑自检用例
 ├── build.sh                   # 一键编译打包
 └── docs/screenshot.png
 ```
 
-## 参与开发
+## 开发与测试
 
 ```bash
-./build.sh            # 编译到 build/
-./build.sh --install  # 编译并安装
+./scripts/run-selftest.sh   # 纯逻辑自检（Foundation + CoreGraphics，无需 Xcode 宏插件）
+make selftest               # 同上
+./build.sh                  # 构建 GUI App（需完整 Xcode，见下）
+./build.sh --selftest       # 完整 Xcode 下构建 App 并运行自检；CLT 环境下自动回退到纯逻辑自检
+./build.sh --install        # 构建并安装到 ~/Applications
 ```
 
-项目只用 SwiftUI + 标准库，没有第三方依赖，`swiftc` 直接编译即可。改动集中在 `Sources/`，逻辑分层：`DisplayService` 只负责解析和调用，`AppStore` 只负责状态和布局计算，视图层不碰系统调用。
+`./scripts/run-selftest.sh` 只编译 `Models.swift`、`LayoutLogic.swift`、`DisplayService.swift`、`AppStore.swift` 与 `tools/SelfTest.swift`，覆盖 displayplacer 输出解析、模式筛选、排列坐标与真实 `ox/oy`、命令生成与转义、CLI 参数解析、超时与错误码、状态机竞态，不调用 `displayplacer` 修改任何显示器设置。
+
+**GUI 构建环境要求**：`ContentView.swift` 等视图使用 SwiftUI 的 `@State` 宏，完整 Xcode（含 `SwiftUIMacros` 宏插件）是构建 `DisplayTuner.app` 的必要条件。仅安装 Xcode Command Line Tools 时无法编译 GUI，但可以直接运行上面的纯逻辑自检。
 
 ## 已知限制
 

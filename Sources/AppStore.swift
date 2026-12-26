@@ -1,5 +1,7 @@
-import SwiftUI
 import Combine
+#if canImport(SwiftUI)
+import SwiftUI
+#endif
 
 /// 串行执行 displayplacer：避免多个 apply 并发下发冲突配置。
 private enum DisplayApplyQueue {
@@ -321,8 +323,10 @@ final class AppStore: ObservableObject {
     func copyCommand() {
         let text = commandText
         guard !text.isEmpty else { return }
+#if canImport(SwiftUI)
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
+#endif
         setStatus("命令已复制到剪贴板")
     }
 }

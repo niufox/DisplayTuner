@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # 编译并打包 DisplayTuner.app
-#   ./build.sh            只构建到 build/
+#   ./build.sh            构建 App（需完整 Xcode，含 SwiftUI 宏插件）
 #   ./build.sh --install  构建后安装到 ~/Applications
-#   ./build.sh --selftest 构建后运行纯逻辑自检并透传退出码
+#   ./build.sh --selftest 构建 App 后运行纯逻辑自检（Xcode 环境）；若 GUI 构建不可用则运行独立纯逻辑自检
 set -euo pipefail
 
 cd "$(dirname "$0")"
@@ -22,11 +22,20 @@ command -v swiftc >/dev/null 2>&1 || {
 rm -rf "$BUILD_DIR"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
-echo "==> 编译 Swift 源码"
-swiftc -O -parse-as-library \
+echo "==> 编译 Swift 源码（GUI 构建，需要完整 Xcode 的 SwiftUIMacros 插件）"
+if ! swiftc -O -parse-as-library \
   Sources/*.swift \
   Sources/Views/*.swift \
-  -o "$APP/Contents/MacOS/$APP_NAME"
+  tools/SelfTest.swift \
+  -o "$APP/Contents/MacOS/$APP_NAME"; then
+  echo "==> GUI 构建失败" >&2
+  if [ "${1:-}" = "--selftest" ]; then
+    echo "==> 当前工具链不满足 SwiftUI 宏插件要求，改用独立纯逻辑自检（不构建 App）" >&2
+    bash scripts/run-selftest.sh "$BUILD_DIR/DisplayTunerSelfTest"
+    exit $?
+  fi
+  exit 1
+fi
 
 echo "==> 生成应用图标"
 if [ -f assets/icon.png ]; then
@@ -83,7 +92,7 @@ case "${1:-}" in
   echo "==> 已安装到 ~/Applications/$APP_NAME.app"
   ;;
   --selftest)
-  echo "==> 运行纯逻辑自检"
+  echo "==> 运行纯逻辑自检（App 内 --selftest）"
   "$APP/Contents/MacOS/$APP_NAME" --selftest
   ;;
 esac
